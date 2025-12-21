@@ -1,78 +1,128 @@
-import pandas as pd
 import os
+import pandas as pd
 import joblib
+from huggingface_hub import hf_hub_download, HfApi, create_repo
+
+from sklearn.model_selection import train_test_split
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.pipeline import Pipeline
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import f1_score
-from huggingface_hub import hf_hub_download, HfApi
+from sklearn.metrics import f1_score, classification_report
 
-# -----------------------------
-# Config
-# -----------------------------
+# ---------------------------------------------------
+# CONFIGURATION
+# ---------------------------------------------------
 HF_TOKEN = os.environ.get("HF_TOKEN")
-if not HF_TOKEN:
-    raise ValueError("HF_TOKEN not found")
-
 DATASET_REPO = "adityasharma2011/tourism-dataset"
 MODEL_REPO = "adityasharma2011/tourism-model"
 
-# -----------------------------
-# Load train & test data from HF
-# -----------------------------
-train_path = hf_hub_download(
+MODEL_PATH = "tourism_project/model_building/model.pkl"
+
+os.makedirs("tourism_project/model_building", exist_ok=True)
+
+# ---------------------------------------------------
+# LOAD TRAIN & TEST DATA FROM HUGGING FACE
+# ---------------------------------------------------
+print("📥 Downloading datasets from Hugging Face...")
+
+train_file = hf_hub_download(
     repo_id=DATASET_REPO,
     filename="train.csv",
-    repo_type="dataset"
+    repo_type="dataset",
+    token=HF_TOKEN
 )
 
-test_path = hf_hub_download(
+test_file = hf_hub_download(
     repo_id=DATASET_REPO,
     filename="test.csv",
-    repo_type="dataset"
+    repo_type="dataset",
+    token=HF_TOKEN
 )
 
-train_df = pd.read_csv(train_path)
-test_df = pd.read_csv(test_path)
+train_df = pd.read_csv(train_file)
+test_df = pd.read_csv(test_file)
 
-X_train = train_df.drop("ProdTaken", axis=1)
-y_train = train_df["ProdTaken"]
+print("✅ Data loaded successfully")
 
-X_test = test_df.drop("ProdTaken", axis=1)
-y_test = test_df["ProdTaken"]
+# ---------------------------------------------------
+# SPLIT FEATURES & TARGET
+# ---------------------------------------------------
+TARGET = "ProdTaken"
 
-# -----------------------------
-# Train model
-# -----------------------------
-model = RandomForestClassifier(
-    n_estimators=200,
-    max_depth=10,
-    random_state=42
+X_train = train_df.drop(columns=[TARGET])
+y_train = train_df[TARGET]
+
+X_test = test_df.drop(columns=[TARGET])
+y_test = test_df[TARGET]
+
+# ---------------------------------------------------
+# PREPROCESSING
+# ---------------------------------------------------
+categorical_cols = X_train.select_dtypes(include=["object"]).columns
+numerical_cols = X_train.select_dtypes(exclude=["object"]).columns
+
+preprocessor = ColumnTransformer(
+    transformers=[
+        ("cat", OneHotEncoder(handle_unknown="ignore"), categorical_cols),
+        ("num", "passthrough", numerical_cols)
+    ]
 )
 
+# ---------------------------------------------------
+# MODEL DEFINITION
+# ---------------------------------------------------
+model = Pipeline(steps=[
+    ("preprocessor", preprocessor),
+    ("classifier", RandomForestClassifier(
+        n_estimators=200,
+        max_depth=10,
+        random_state=42,
+        n_jobs=-1
+    ))
+])
+
+# ---------------------------------------------------
+# TRAIN MODEL
+# ---------------------------------------------------
+print("🚀 Training model...")
 model.fit(X_train, y_train)
 
-# -----------------------------
-# Evaluate
-# -----------------------------
-preds = model.predict(X_test)
-f1 = f1_score(y_test, preds)
+# ---------------------------------------------------
+# EVALUATION
+# ---------------------------------------------------
+y_pred = model.predict(X_test)
 
-print(f"✅ F1 Score: {f1}")
+f1 = f1_score(y_test, y_pred)
+print("\n📊 Model Performance")
+print("F1 Score:", f1)
+print("\nClassification Report:\n", classification_report(y_test, y_pred))
 
-# -----------------------------
-# Save & upload model
-# -----------------------------
-os.makedirs("artifacts", exist_ok=True)
-model_path = "artifacts/model.pkl"
+# ---------------------------------------------------
+# SAVE MODEL LOCALLY
+# ---------------------------------------------------
+joblib.dump(model, MODEL_PATH)
+print(f"💾 Model saved at {MODEL_PATH}")
 
-joblib.dump(model, model_path)
+# ---------------------------------------------------
+# REGISTER MODEL ON HUGGING FACE MODEL HUB
+# ---------------------------------------------------
+print("☁️ Uploading model to Hugging Face Model Hub...")
 
 api = HfApi(token=HF_TOKEN)
 
+create_repo(
+    repo_id=MODEL_REPO,
+    repo_type="model",
+    exist_ok=True,
+    token=HF_TOKEN
+)
+
 api.upload_file(
-    path_or_fileobj=model_path,
+    path_or_fileobj=MODEL_PATH,
     path_in_repo="model.pkl",
     repo_id=MODEL_REPO,
     repo_type="model"
 )
 
-print("✅ Model trained and uploaded to Hugging Face")
+print("✅ Model successfully uploaded to Hugging Face!")
